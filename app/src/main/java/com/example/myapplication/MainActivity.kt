@@ -1,8 +1,11 @@
 package com.example.myapplication
 
+import android.content.ComponentName
 import android.content.Intent
+import android.content.ServiceConnection
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
@@ -48,6 +51,7 @@ import androidx.lifecycle.lifecycleScope
 import com.example.myapplication.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.jar.Manifest
@@ -80,6 +84,34 @@ class MainActivity : ComponentActivity() {
     }
 
     private lateinit var repository: StepRepository
+
+    private var serviceRunning by mutableStateOf(false)
+    private var service: StepService? = null
+    private var bound = false
+    private var collectJob: Job? = null
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(
+            name: ComponentName?,
+            binder: IBinder?
+        ) {
+            service = (binder as StepService.StepBinder).getService()
+            collectJob = lifecycleScope.launch {
+                service?.state?.collect { state ->
+                    serviceRunning = state.running
+                    if (state.running) steps = state.steps
+                }
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            service = null
+            collectJob?.cancel()
+            serviceRunning = false
+        }
+
+    }
+
     private var steps by mutableStateOf(0)
 
     @RequiresApi(Build.VERSION_CODES.O)
@@ -119,13 +151,7 @@ class MainActivity : ComponentActivity() {
                         Spacer(modifier = Modifier.height(5.dp))
                         Row {
                             Button(onClick = {
-                                steps++
-                                lifecycleScope.launch {
-                                    repository.saveToday(steps)
-                                }
-                                if(steps == StepsNotifications.GOAL){
-                                    StepsNotifications.showGoalReached(this@MainActivity)
-                                }
+                                addSteps(1)
                             }) {
                                 Text("Dodaj krok")
                             }
@@ -209,6 +235,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        bound = bindService(
+            Intent(this, StepService::class.java),
+            connection,BIND_AUTO_CREATE
+        )
         Log.d("Lifecycle","Mainactivity onStart")
     }
 
@@ -223,7 +253,26 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        collectJob?.cancel()
+        if(bound){
+            unbindService(connection)
+            bound = false
+        }
         Log.d("Lifecycle", "Mainactivity onStop")
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun addSteps(count: Int){
+        if(serviceRunning && service != null){
+            service?.addSteps(count)
+        } else {
+            val newValue = steps + count
+            steps = newValue
+            lifecycleScope.launch { repository.saveToday(newValue) }
+            if(newValue >= StepsNotifications.GOAL){
+                StepsNotifications.showGoalReached(this)
+            }
+        }
     }
 
     override fun onRestart() {
